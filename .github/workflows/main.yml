@@ -1,0 +1,101 @@
+name: Build SnapKaro APK & AAB
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build SnapKaro.apk & SnapKaro.aab
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-Unzip & Flatten Project Structure
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Found ZIP file: $ZIP_FILE. Extracting..."
+            unzip -o "$ZIP_FILE" -d extracted_project
+            rm -f "$ZIP_FILE"
+            
+            SUBDIR=$(find extracted_project -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            COUNT=$(find extracted_project -mindepth 1 -maxdepth 1 | wc -l)
+            if [ "$COUNT" -eq 1 ] && [ -d "$SUBDIR" ]; then
+              cp -rn "$SUBDIR"/* . 2>/dev/null || true
+              cp -rn "$SUBDIR"/.[!.]* . 2>/dev/null || true
+            else
+              cp -rn extracted_project/* . 2>/dev/null || true
+              cp -rn extracted_project/.[!.]* . 2>/dev/null || true
+            fi
+            rm -rf extracted_project
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare Signing Keystores
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > my-upload-key.jks
+          elif [ ! -f my-upload-key.jks ]; then
+            keytool -genkeypair -v -keystore my-upload-key.jks \
+              -storepass "${STORE_PASSWORD:-snapkaro_upload_pass}" \
+              -alias upload \
+              -keypass "${KEY_PASSWORD:-snapkaro_upload_pass}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=SnapKaro,O=SnapKaro,C=PK"
+          fi
+
+      - name: Build Debug & Release Artifacts
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD != '' && secrets.STORE_PASSWORD || 'snapkaro_upload_pass' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD != '' && secrets.KEY_PASSWORD || 'snapkaro_upload_pass' }}
+        run: gradle assembleDebug assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Prepare Named Artifacts
+        run: |
+          find app/build/outputs/apk/release -name "*.apk" -exec cp {} SnapKaro.apk \;
+          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} SnapKaro-debug.apk \;
+          find app/build/outputs/bundle/release -name "*.aab" -exec cp {} SnapKaro.aab \;
+
+      - name: Upload SnapKaro.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapKaro-APK
+          path: SnapKaro.apk
+          if-no-files-found: error
+
+      - name: Upload SnapKaro-debug.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapKaro-Debug-APK
+          path: SnapKaro-debug.apk
+          if-no-files-found: error
+
+      - name: Upload SnapKaro.aab
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnapKaro-AAB
+          path: SnapKaro.aab
+          if-no-files-found: error
+          
